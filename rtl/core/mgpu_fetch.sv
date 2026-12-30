@@ -62,6 +62,7 @@ module mgpu_fetch
   logic [W-1:0]       wait_v, d_valid, d_ff;
   logic [W-1:0][4:0]  wait_id, wait_off;
   logic [W-1:0][31:0] d_word, d_eff;
+  ctrl_t [W-1:0]      d_ctrl;
   logic [W-1:0]       d_ram;               // the decode-stage word comes from the line RAM
   logic [W-1:0]       busy;
   assign busy = ibuf_valid | d_valid | wait_v;
@@ -192,7 +193,6 @@ module mgpu_fetch
       .clk, .we({32{r_install}}), .waddr(r_idx), .wdata(mresp_data),
       .re(l_hit), .raddr(l_idx), .rdata(line_out));
 
-  ctrl_t [W-1:0] d_ctrl;
   for (genvar w = 0; w < W; w++) begin : g_dec
     assign d_eff[w] = d_ram[w] ? line_out[hit_off] : d_word[w];
     mgpu_decode u_dec (.word(d_eff[w]), .ctrl(d_ctrl[w]));

@@ -96,7 +96,10 @@ module mgpu_atomic_unit
     mreq_tag = sreq.tag;
     mreq_mask = sreq.wmask;
     sreq_ready = 1'b0;
-    if (a_wb || atom_done) begin                // the atomic's write-back
+    // (memory accepts a request every 8 cycles, so no WRITE's beats are still going out
+    // then; the w_active test keeps a memory that is ready early from cutting them off)
+    if (w_active) begin
+    end else if (a_wb || atom_done) begin                // the atomic's write-back
       mreq_valid = 1'b1;
       mreq_op = 2'd1;
       mreq_addr = a_req.addr;
@@ -110,7 +113,7 @@ module mgpu_atomic_unit
     end
   end
   logic wb_accept, wr_accept;
-  assign wb_accept = (a_wb || atom_done) && mreq_ready;
+  assign wb_accept = (a_wb || atom_done) && mreq_ready && !w_active;
   assign wr_accept = sreq_ready && sreq_valid && sreq.kind == MK_WRITE;
 
   // write data: beat 0 together with the accepted request, then one beat per cycle

@@ -6,7 +6,7 @@ module mgpu_srf #(
     parameter int W  = 8,
     parameter int NR = 5,
     parameter int NW = 3,
-    localparam int WID = $clog2(W)
+    localparam int WID = (W > 1) ? $clog2(W) : 1
 ) (
     input  logic                  clk,
     input  logic [NR-1:0][WID-1:0] rwarp,
