@@ -228,9 +228,8 @@ packed structs, `inside`, struct literals), so `tools/synth.py` first converts t
 [sv2v](https://github.com/zachjs/sv2v). It synthesizes `mgpu_gpu` (or one `mgpu_core`) for ECP5 and
 Xilinx 7-series and prints LUTs, flip-flops, block RAMs, distributed RAMs and DSPs.
 
-**Status.** The resource numbers have not been produced yet: sv2v could not be run in the
-environment this phase was developed in. The flow is in place and lints; the table goes here once
-it has been run.
+**Status.** The sources pass through sv2v and Yosys, but the resource numbers have not been recorded
+here yet.
 
 **Known FPGA work** (structures that are still flip-flops or long combinational paths):
 - The arbiter's request queues (64 entries per core, each carrying a whole segment request) are

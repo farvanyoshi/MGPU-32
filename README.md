@@ -120,6 +120,11 @@ python tools/gen_isa.py --check
 python tools/gen_sfu_tables.py --check
 ```
 
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, checks and design rules, and
+[`CHANGELOG.md`](CHANGELOG.md) for what each tag contains.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
