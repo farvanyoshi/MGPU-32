@@ -25,7 +25,7 @@ result bit with the Rust engine:
 | Integer ALU lane | `mgpu.model.execute.int_op` / V_CMP conditions | All functs × random operands × edge values (0, ±1, INT_MIN/MAX, shifts ≥ 32) |
 | FPU (FADD/FSUB/FMUL/FFMA/FMIN/FMAX/I2F/F2I/compares) | `mgpu._core.fp_batch` | The special-value cross product of `mgpu.fp.testvals`, cancellation pairs, flush boundaries, ≥ 10⁶ random vectors per op in the C++ harness |
 | SFU | `mgpu._core.fp_batch` (frcp/frsq/fex2/flg2) | Every mantissa for exponents −1, 0, 1 (exhaustive per binade), plus special cases |
-| Decoder | `mgpu.isa.decode` | All 2³² words through the C++ harness. Legal/illegal classification and every field must match |
+| Decoder | `mgpu.isa.decode` | Every value of each funct field with random other fields, plus 50,000 random words. Legal/illegal classification and every field must match |
 | Shared memory + conflict logic | `docs/uarch/core.md` §8.3 | Random lane addresses; conflict degree checked against the model's `conflict_degree` |
 | Coalescer | The model's `segments()` | Random lane addresses and EXEC masks |
 
@@ -89,5 +89,4 @@ exactly, including the kernels, so no difference had to be documented.*
 | LSU | Segment counts 1, 2 and 32; bank conflict degrees 1, 2 and 32; store collisions; atomic collisions |
 | I-cache | Hit, miss, a miss while a fill is pending, conflict eviction |
 
-Coverage is collected with Verilator's line and toggle coverage plus functional counters in the
-cocotb testbenches.
+These are goals. Line and toggle coverage are not collected yet.

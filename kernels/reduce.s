@@ -1,7 +1,8 @@
 ; reduce.s - per-block float sum: out[BLOCK_ID] = sum of this block's slice of in
 ;                                                        (ISA section 15.2)
 ; args:   s1 = &in (float32[n]), s2 = &out (float32[GRID_DIM]), s3 = n
-; launch: BLOCK_DIM a power of two (<= 4096 so the tree fits in shared memory),
+; launch: BLOCK_DIM a power of two (the ISA caps it at MAX_BLOCK_DIM <= 1024, so the tree
+;         always fits in shared memory),
 ;         GRID_DIM = ceil(n / BLOCK_DIM)
 ;
 ; Tree reduction in shared memory. The loop counter is scalar, so every warp runs the

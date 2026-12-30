@@ -73,8 +73,11 @@ same core, in the same cycle.
 ## 4. Memory arbiter (`mgpu_mem_arbiter`)
 
 Each core has two request ports: **I-fetch** (line reads) and **LSU** (segment reads, segment writes
-and atomics). The arbiter grants one request per cycle to the memory side, round robin over the
-2·C ports. Responses carry a tag `{core, port, id}` and are routed back.
+and atomics). Each port sends at most one request per cycle into its own queue. Whenever the memory
+side is free, the arbiter sends the queued request that comes first by request cycle, then core,
+then LSU before I-fetch, which is the order of the timing contract (core.md §11.4). A request that
+finds its queue empty and memory free goes through in the same cycle. Responses carry a tag
+`{core, port, warp, segment}` and are routed back.
 
 | Request type | Payload |
 |---|---|

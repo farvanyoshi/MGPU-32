@@ -36,7 +36,8 @@ print(res)                               # ok (40 instructions)
 print(dev.read_words(0x8000, 8))         # [0, 1, 2, 3, 4, 5, 6, 7]
 ```
 
-The full assembler (`mgpu-as`) arrives with the toolchain at breakpoint 3.
+For whole programs use the assembler, `mgpu-as` or `mgpu.asm.assemble_file` (see
+[`assembler.md`](../toolchain/assembler.md) and [`tools.md`](../toolchain/tools.md)).
 
 ## 2. Python API
 
@@ -141,6 +142,11 @@ other.
 | `tests/sim/` | Directed tests of every instruction group, faults, barriers, launch validation and the spec's kernels. **Every test runs on both backends** |
 | `tests/fuzz/` | Random programs: model vs Rust (structured, raw words, well-defined) and schedule independence (E1/E2/E4) |
 | `tests/test_capi.py` | Compiles `tests/c/smoke.c` with gcc against `libmgpu_core.a` |
+| `tests/asm/` | Assembler and disassembler |
+| `tests/kernels/` | The example kernels, on both backends |
+| `tests/test_host_api.py` | The `Device` host API |
+| `tests/test_timing.py` | The timing model: exact micro-benchmark counts and agreement with untimed runs |
+| `tests/rtl/` | RTL tests (marker `rtl`; see [`docs/rtl`](../rtl/README.md)) |
 
 ### Fuzzing
 
@@ -177,6 +183,10 @@ python/mgpu/fp/        f32.py (round_fixed), ops.py (arithmetic), sfu.py, testva
 python/mgpu/model/     state.py (warps, blocks, BAR), execute.py (semantics), gpu.py (host, schedule)
 python/mgpu/sched.py   reference schedule + PRNG        python/mgpu/trace.py  commit records
 python/mgpu/device.py  front end                         python/mgpu/fuzz/     generators, runners, CLI
-rust/mgpu-core/src/    fp.rs sfu.rs decode.rs gpu.rs sched.rs trace.rs capi.rs (+ generated isa_gen.rs, sfu_tables.rs)
+python/mgpu/asm/       assembler.py, expr.py, output.py, cli.py (mgpu-as), dis_cli.py (mgpu-dis)
+python/mgpu/isa/       tables.py (generated), encoding.py, disasm.py
+python/mgpu/runner.py  mgpu-run
+rust/mgpu-core/src/    lib.rs fp.rs sfu.rs decode.rs gpu.rs sched.rs timing.rs trace.rs capi.rs
+                       (+ generated isa_gen.rs, sfu_tables.rs)
 rust/mgpu-py/src/      PyO3 bindings
 ```

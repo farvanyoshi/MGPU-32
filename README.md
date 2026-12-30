@@ -18,7 +18,7 @@ reviewed before continuing.
 | 4 | `bp4-uarch` | Microarchitecture specification + cycle-level timing model | **done** |
 | 5 | `bp5-rtl-units` | RTL execution units (ALU, FPU, SFU) verified with cocotb/Verilator | **done** |
 | 6 | `bp6-rtl-core` | Full RTL core, lockstep trace co-simulation, cycle-exact vs the timing model | **done** |
-| 7 | `bp7-rtl-top` / `v1.0` | Multi-core top level, host interface (AXI4-Lite), whole-GPU lockstep, RAM-based memories, synthesis flow | **done** (synthesis numbers pending) |
+| 7 | `bp7-rtl-top` | Multi-core top level, host interface (AXI4-Lite), whole-GPU lockstep, RAM-based memories, synthesis flow | **done** (synthesis numbers pending) |
 
 ## The architecture in one paragraph
 
@@ -55,7 +55,7 @@ spec/isa.toml              machine-readable instruction table (single source of 
 spec/sfu/*.txt             normative SFU coefficient tables
 docs/isa/, docs/sim/,      ISA specification; simulator guide; assembler and tools guides;
   docs/toolchain/,         microarchitecture specification
-  docs/uarch/
+  docs/uarch/, docs/rtl/   and RTL guide
 kernels/                   example kernels (saxpy, reduce, matmul, conv3x3, scan, ...)
 python/mgpu/               Python package: ISA tables, bit-exact float32, reference model,
                            assembler/disassembler (mgpu.asm), Device host API, mgpu-run,
@@ -76,7 +76,7 @@ You need Python 3.11 or newer and a Rust toolchain (https://rustup.rs).
 
 ```bash
 pip install -e ".[test]"        # builds the Rust engine; installs mgpu-as, mgpu-dis, mgpu-run
-python -m pytest                # ~720 tests; simulator and kernel tests run on both backends
+python -m pytest                # ~780 tests; simulator and kernel tests run on both backends
 ```
 
 Run a kernel from the command line:
@@ -110,7 +110,7 @@ python tools/bench.py                            # simulator throughput
 mgpu-run kernels/saxpy.s ... --timing --warps 8  # cycle-level timing of the reference design
 python tools/sweep.py                            # design-space sweep (warps, lanes, memory latency)
 pip install -e ".[rtl]" && make -C rtl lint      # RTL: Verilator + cocotb, lint
-python -m pytest -m rtl                          # RTL units (bit-exact) and the core in lockstep with the engine
+python -m pytest -m rtl                          # RTL: units (bit-exact), core and whole GPU in lockstep with the engine
 ```
 
 Generated files must stay in sync with their sources:

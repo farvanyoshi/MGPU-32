@@ -22,7 +22,7 @@ implements §11, and the RTL is compared against it.
 - **No hazard logic.** Because a warp never has two instructions in flight, there is no forwarding,
   scoreboarding or hazard detection.
 
-## 2. Warp table (`mgpu_warp_table`)
+## 2. Warp table (in `mgpu_core`)
 
 ### 2.1 Per-slot state
 
@@ -30,43 +30,50 @@ implements §11, and the RTL is compared against it.
 |---|---|---|
 | `live` | 1 | The slot holds a warp of the current block |
 | `pc` | 32 | PC of the next instruction to issue |
-| `ibuf_valid`, `ibuf_word`, `ibuf_ctrl` | 1, 32, — | The instruction buffer |
+| `ibuf_valid`, `ibuf_word`, `ibuf_ctrl`, `ibuf_ff` | 1, 32, `ctrl_t`, 1 | The instruction buffer and its fetch-fault marker (held in `mgpu_fetch`) |
+| `fetch_pend` | 1 | The warp's next instruction has yet to be requested |
 | `in_flight` | 1 | An instruction of this warp is between S and W |
-| `wait_bar` | 1 | Arrived at BAR, waiting for release |
-| `wait_fence` | 1 | Waiting for outstanding stores (FENCE, or BAR before arrival) |
+| `wait_bar` | 1 | BAR completed, waiting for release (arrived once `stores_out = 0`) |
+| `wait_fence` | 1 | FENCE completed, waiting for outstanding stores |
 | `stores_out` | 6 | Outstanding global store segments (acknowledged by memory) |
 | `exited` | 1 | Executed EXIT |
 
 ### 2.2 Block start
 
-On `start`, the core sets up slots `0 … NUM_WARPS−1` in one cycle:
-- `live = 1`, `pc = ENTRY`
-- every flag cleared
-- the warp's scalar registers s1–s8 from ARG0–7, and s31 = the launch EXEC ([HOST] §13.3)
+The core takes `start` when it is idle or in its `block_done` cycle. In that one cycle:
+- slots `0 … NUM_WARPS−1` get `live = 1` and `pc = ENTRY`, with every flag cleared;
+- the scalar register file is loaded: s1–s8 from ARG0–7, s31 = the launch EXEC ([HOST] §13.3), and
+  every other register 0;
+- the vector register file's valid bits are cleared, so v1–v31 read 0 (§6);
+- the shared memory's valid bits are cleared, so every word reads as the poison value.
 
-It then spends `NUM_WARPS` cycles clearing s9–s30 and v1–v31: one warp per cycle, every register file
-bank written in parallel. Fetch starts as soon as each warp is initialized.
+Fetch then starts one warp per cycle: warp *w* may make its first request *w* + 1 cycles after the
+start cycle (§11.1).
 
 The block is done when every live slot has `exited = 1` and the core has no outstanding memory
 requests. Then `block_done` pulses and the core returns to idle.
 
-## 3. Scheduler (`mgpu_scheduler`)
+## 3. Scheduler (in `mgpu_core`)
 
 A warp is **ready** if all of these hold:
 - `live`
 - `ibuf_valid`
-- not `in_flight`, `wait_bar`, `wait_fence` or `exited`
+- not `in_flight` or `exited`
+- not `wait_bar`, unless the barrier releases in this cycle
+- not `wait_fence` with `stores_out ≠ 0`
+
+No warp is ready once the core has stopped issuing because of a fault (§5).
 
 Its instruction is **issuable** if the execution unit it needs will accept it at the start of
 execute (§11.2).
 
 The scheduler grants the first issuable warp in round-robin order, starting from the slot after the
-one granted last. It grants at most one warp per cycle. Fetch requests are arbitrated the same way.
+one granted last. It grants at most one warp per cycle. Fetch requests are arbitrated round-robin in the same way, with their own pointer (`mgpu_fetch`).
 
-## 4. Fetch and I-cache (`mgpu_fetch`, `mgpu_icache`)
+## 4. Fetch and I-cache (`mgpu_fetch`)
 
 The I-cache is 2 KiB, direct-mapped, with 16 lines of 128 bytes (one memory segment):
-- **Tag:** address bits [31:11]; **index:** bits [10:7]; **word:** bits [6:2].
+- **Tag:** the whole line address, bits [31:7]; **index:** bits [10:7]; **word:** bits [6:2].
 - **Hit:** the word is available one cycle after the request (F). Decode takes one more cycle (D),
   then the instruction buffer is valid.
 - **Miss:** the line is read through the I-fetch memory port. The entry immediately takes the new
@@ -90,19 +97,21 @@ fetch-fault marker, which faults when the warp is next scheduled ([MEM-7]).
 
 ## 5. Decode (`mgpu_decode`)
 
-`mgpu_decode` is combinational and generated from `spec/isa.toml` (`mgpu_isa_pkg`). It produces
-`ctrl_t`:
+`mgpu_decode` is combinational. It uses `decode_op` from `mgpu_isa_pkg`, which is generated from
+`spec/isa.toml`, and `mgpu_fetch` instantiates one per warp. It produces `ctrl_t`
+(`mgpu_core_pkg`):
 
 | Field | Meaning |
 |---|---|
-| unit | SALU, VALU, FPU, SFU or LSU |
-| op | Operation within the unit |
-| register kinds | Scalar or vector, for rd, ra, rb and rc |
-| sb use | Whether rb is broadcast |
-| immediate kind | Which immediate field is used and how it is extended |
-| memory space | Global or shared |
-| flags | Branch / exit / bar / fence |
 | `illegal` | [DEC-1], or [DEC-3] for GETSR |
+| `op` | Operation |
+| `unit` | SALU, VALU, FPU, SFU or LSU |
+| `rd`, `ra`, `rb`, `rc` | Register numbers |
+| `sb` | rb is a broadcast scalar |
+| `b_imm`, `imm` | Operand B is the immediate; the extended immediate, shift amount or branch offset |
+| `vec_dst`, `scl_dst` | Writes a vector or a scalar register |
+| `branch` | S_BZ, S_BNZ or S_J |
+| `mem_shared` | The access targets shared memory |
 
 An illegal instruction is carried as a fault marker and faults when issued (code 1, info = word).
 
@@ -117,30 +126,27 @@ once the dispatcher allows it (top.md §6).
 
 ## 6. Register files (`mgpu_srf`, `mgpu_vrf`)
 
-**Scalar register file:** W × 32 × 32 bits (1 KiB at W = 8).
-- Three read ports, one write port, built from flops or LUTRAM.
-- s0 reads as 0. s31 is EXEC, read with the other operands in R ([EX-3]).
+**Scalar register file (`mgpu_srf`):** W × 32 × 32 bits (1 KiB at W = 8), in flip-flops.
+- Five combinational read ports (ra, rb, rc, rd and s31), read in the issue cycle. s31 is EXEC
+  ([EX-3]).
+- Three write ports: the SALU, the VALU (V_CMP, V_READLANE) and the LSU (S_LW).
+- s0 reads as 0. Block start loads every register in one cycle (§2.2).
 
-**Vector register file:**
-- Each copy holds W × 32 registers × P passes entries, each `L` × 32 bits wide: 1024 × 256 bits =
-  32 KiB at the defaults.
-- There are **three identical copies**: every write goes to all three, and each copy serves one
-  source operand. That gives the 3 reads FFMA/IMAD/SEL need in one cycle, using ordinary dual-port
-  block RAM (96 KiB in total).
-- v0 reads as 0 and writes to it are dropped.
-
-**Organization in the RTL (`mgpu_vrf`).**
+**Vector register file (`mgpu_vrf`):**
 - **One bank per warp slot.** A warp has at most one instruction in flight, so at most one unit
-  writes a given warp in a cycle; each bank has a single write port, muxed among the writers (VALU,
+  writes a given warp in a cycle. Each bank has a single write port, muxed among six writers (VALU,
   FPU, SFU and three LSU paths).
-- **Read copies.** Each bank has one read copy per operand stream: va, vb and vc, plus a fourth for
-  the old vd. The fourth copy only feeds the retire records (inactive lanes after a write); with the
-  retire port left unconnected, synthesis removes it.
-- **Pass RAMs.** Inside each copy, one RAM per pass (32 registers × `L` lanes, a write enable per
-  lane). A pass of an instruction reads one RAM; a full-register write (a load, V_SHFL) writes all of
-  them in the same cycle.
+- **Read copies.** Each bank has four identical copies, one per operand stream: va, vb, vc and the
+  old vd. Every write goes to all four. The first three give the three source reads of
+  FFMA/IMAD/SEL. The vd copy supplies the data of vector stores (V_SW, V_STS) and the old lane values
+  for the retire records.
+- **Pass RAMs.** Inside each copy, one RAM (`mgpu_ram`, registered read) per pass: 32 registers ×
+  `L` × 32 bits, with a write enable per lane. A pass of an instruction reads one RAM; a
+  full-register write (a load, V_SHFL) writes all of them in the same cycle. At the defaults this is
+  8 banks × 4 copies × 4 passes = 128 RAMs of 32 × 256 bits, 128 KiB in total (32 KiB per copy).
 - **Block start.** RAMs cannot be cleared in one cycle, so a valid bit per (warp, register, lane) is
-  cleared instead, and a lane that was never written reads 0 (ISA §13.3). v0 is never written.
+  cleared instead, and a lane that was never written reads 0 (ISA §13.3).
+- v0 is never written, so it reads as 0.
 
 **Operand read.** After an instruction issues at *t*, its warp's sequencer reads pass *p* of each
 source register in cycle *t* + 1 + *p*; the data arrives in *t* + 2 + *p*, as pass *p* enters the
@@ -149,8 +155,6 @@ unit (§11.2).
   lanes from them.
 - **Write-back.** The VALU, FPU and SFU write each pass back as it leaves the unit, with the pass's
   EXEC bits as lane enables ([EX-3]); the LSU writes whole registers under EXEC.
-- **Scalar register file.** A small multi-port array read in the issue cycle. Its write ports are the
-  SALU, the VALU (V_CMP, V_READLANE) and the LSU (S_LW).
 
 ## 7. Execution units
 
@@ -172,7 +176,7 @@ unit (§11.2).
   then select (P cycles). That is why their occupancy is doubled.
 - **Branches** resolve in the SALU, and the new PC is written at W.
 
-## 8. Load/store unit (`mgpu_lsu`)
+## 8. Load/store unit (`mgpu_lsu`, with `mgpu_agen`)
 
 ### 8.1 Address generation and precise faults
 
@@ -205,9 +209,9 @@ distinct segments (1 to 32), in ascending order of each segment's lowest lane:
 The LSU handles one instruction at a time. Its occupancy is `P` (addresses) plus `n_seg` (request
 issue).
 
-### 8.3 Shared memory (`mgpu_shared_mem`)
+### 8.3 Shared memory (in `mgpu_lsu`)
 
-Shared memory is 16 KiB in 32 banks of 4 bytes; word address *a* lives in bank *a* mod 32. In each
+Shared memory is 16 KiB in 32 banks, each 4 bytes wide (a RAM of 128 words); word address *a* lives in bank *a* mod 32. In each
 cycle, every bank serves one word, and all lanes that read the same word get it in that cycle
 (broadcast).
 
@@ -226,17 +230,16 @@ A store writes lanes in ascending order within each bank cycle, so the highest l
   waits for all responses. Lanes in different segments are applied segment by segment, which is
   still ascending lane order within each word.
 
-## 9. Barriers and fences (`mgpu_barrier`)
+## 9. Barriers and fences (in `mgpu_core`)
 
-**BAR** completes in the SALU. Then:
-1. If the warp has `stores_out ≠ 0`, it waits (`wait_fence`) until its stores are acknowledged.
-   This gives [BAR-4] ordering for global memory; shared stores complete synchronously.
-2. It **arrives**:
-   - If another warp already waits at a different PC, the core reports a barrier fault ([BAR-2]),
-     with `info` = the waiting PC.
-   - Otherwise the warp sets `wait_bar`, and the barrier records the PC.
-3. **Release** ([BAR-3]): when every live, non-exited warp has `wait_bar`, all of them clear it in
-   the same cycle and continue at PC + 4. The same check runs whenever a warp exits.
+The barrier records its PC when the first **BAR** issues. A BAR that issues at a different PC while
+the barrier is active faults at issue ([BAR-2]), with `info` = the recorded PC. Otherwise:
+1. BAR completes in the SALU and the warp sets `wait_bar`.
+2. The warp has **arrived** once its stores are acknowledged (`stores_out = 0`). This gives [BAR-4]
+   ordering for global memory; shared stores complete synchronously.
+3. **Release** ([BAR-3]): when at least one warp is waiting and every live, non-exited warp has
+   arrived, all of them clear `wait_bar` in the same cycle and continue at PC + 4. A warp's EXIT can
+   complete this condition.
 
 **FENCE** completes in the SALU, then waits until `stores_out = 0` ([MM-4]).
 
@@ -245,7 +248,8 @@ A store writes lanes in ascending order within each bank cycle, so the highest l
 **CLOCK** is a per-core 32-bit cycle counter, reset to 0 when the block starts. `S_GETSR` and
 `V_GETSR` read the value at their issue cycle ([SR-3]).
 
-These counters are readable through a debug port in the RTL and reported by the timing model:
+The timing model reports the counters below. The RTL has no performance-counter logic: it provides
+only CLOCK and the host `CYCLES` register.
 
 | Counter | Counts |
 |---|---|
@@ -261,21 +265,21 @@ These counters are readable through a debug port in the RTL and reported by the 
 
 ## 11. Timing contract
 
-These rules define the cycle count of a launch. The timing model implements them exactly. The RTL
-targets them, and Phase 5 documents and bounds any difference.
+These rules define the cycle count of a launch. The timing model implements them exactly, and the RTL
+is checked against it cycle for cycle ([`verification.md`](verification.md)).
 
 ### 11.1 Launch and dispatch
 
 - Launch validation takes 1 cycle (cycle 0).
 - A block is dispatched to the lowest-numbered idle core in the next cycle: cycle 1 for the first
   blocks, or the cycle after a core becomes idle.
-- Warp *w* of a block started at cycle `s` is initialized at `s + 1 + w`. Its first fetch is
-  requested in that cycle.
+- Warp *w* of a block started at cycle `s` requests its first fetch at `s + 1 + w`.
 
 ### 11.2 Issue and completion
 
 When warp *w* issues instruction *I* to unit *U* at cycle *t*:
-- Operand read is at *t* + 1, and the first pass enters *U* at *t* + 2.
+- Scalar operands and EXEC are read at *t*. Vector operand read starts at *t* + 1, and the first pass
+  enters *U* at *t* + 2.
 - *U* must be free at *t* + 2 (`free_at(U) ≤ t + 2`), and is then busy until
   `free_at(U) = t + 2 + occ(I)`.
 - The instruction completes (writes back) at `c = t + 2 + occ(I) + lat(I) − 1`.
@@ -328,8 +332,8 @@ The launch ends at the first cycle in which every block is done, or when a fault
 - **Narrow lanes (`L = 8`).** A 32-lane FPU is 32 FFMA datapaths. Eight datapaths running four passes
   cost a quarter of the area, and with 8 warps the VALU and FPU stay busy anyway. This is checked in
   [`performance.md`](performance.md).
-- **Three VRF copies instead of an operand collector.** This trades block RAM for simpler control and
-  one-cycle operand read. An operand collector would save two copies at the cost of an extra pipeline
-  stage and arbitration; it is a later optimization.
+- **Four VRF copies instead of an operand collector.** This trades block RAM for simpler control:
+  all of a pass's operands are read in one cycle. An operand collector would need fewer copies at the
+  cost of an extra pipeline stage and arbitration; it is a later optimization.
 - **No data cache.** Coalescing plus warp interleaving is how GPUs tolerate DRAM latency. The
   instruction cache *is* needed: without it, every instruction would cost a full memory round trip.

@@ -95,7 +95,7 @@ From Python, use `Device(timing={"warps": 8, "lanes": 8, "mem_latency": 100})`; 
     histogram);
   - matmul gains nothing, since its 256-thread block already fills 8 slots;
   - only the purely memory-bound saxpy and sigmoid gain 1.3–1.5×.
-- 16 slots would double the vector register file to 3 × 64 KiB of block RAM. **8 is the knee.**
+- 16 slots would double the vector register file from 128 KiB to 256 KiB of block RAM (four copies). **8 is the knee.**
 
 **Physical lanes: L = 8.**
 - Quadrupling the datapath to L = 32 costs about 4× the ALU, FPU and register-port area, but buys
@@ -113,13 +113,13 @@ From Python, use `Device(timing={"warps": 8, "lanes": 8, "mem_latency": 100})`; 
 - **Global atomics are expensive.** The atomic unit reads the segment, then writes it back. Memory
   takes nothing else meanwhile (T_mem + 8 + T_seg cycles per atomic segment; top.md §5).
   warp_reduce, which ends every warp with a global atomic, spends 52% of its cycles waiting for
-  memory and is the second most latency-sensitive kernel (3.3× from 50 to 400 cycles).
+  memory and is the third most latency-sensitive kernel (3.3× from 50 to 400 cycles).
   - Reducing within the block in shared memory first, then using one atomic per block, is the
     efficient pattern on this design.
   - A pipelined atomic unit with per-word locking is a possible later extension.
 
 **I-cache: 2 KiB is plenty.**
-- Every kernel hits at least 99.95% of the time; the only misses are the 1–3 cold misses for its
+- Every kernel hits at least 99.9% of the time; the only misses are the 1–3 cold misses for its
   lines.
 - Even a single 128-byte line costs saxpy nothing, but costs matmul 12% (169,328 vs 150,949 cycles),
   because its loops span three lines.
