@@ -38,6 +38,10 @@ def available() -> bool:
     return verilator_root() != ""
 
 
+# MGPU_REQUIRE_RTL=1 (set in CI) turns a silent skip into a failure.
+if os.environ.get("MGPU_REQUIRE_RTL") == "1" and not available():
+    raise RuntimeError("MGPU_REQUIRE_RTL=1 but verilator or cocotb is missing (pip install -e '.[rtl]')")
+
 requires_rtl = pytest.mark.skipif(not available(), reason="needs verilator and cocotb (pip install -e '.[rtl]')")
 
 
@@ -68,6 +72,7 @@ def run_cocotb(top: str, srcs: list, test_module: str, parameters: dict | None =
                           results_xml=str(build_dir / f"results{tag}.xml"))
     from cocotb_tools.runner import get_results
     total, failed = get_results(results)
+    assert total > 0, f"no cocotb tests ran for {top} (see {build_dir})"
     assert failed == 0, f"{failed} of {total} cocotb tests failed for {top} (see {build_dir})"
 
 

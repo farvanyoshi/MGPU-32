@@ -24,7 +24,8 @@ from lockstep import Launch, Lockstep, model_cycles
 W = int(os.environ.get("W", "8"))
 SEEDS = int(os.environ.get("MGPU_RTL_FUZZ_SEEDS", "16"))
 START = int(os.environ.get("FUZZ_START", "0"))
-MODES = os.environ.get("FUZZ_MODES", "diff,raw,eq").split(",")
+KNOWN_MODES = ("diff", "raw", "eq")
+MODES = [m.strip() for m in os.environ.get("FUZZ_MODES", ",".join(KNOWN_MODES)).split(",") if m.strip()]
 
 
 def terminates(case, block, max_steps) -> bool:
@@ -44,6 +45,8 @@ def terminates(case, block, max_steps) -> bool:
 
 
 async def run_mode(dut, mode):
+    unknown = [m for m in MODES if m not in KNOWN_MODES]
+    assert MODES and not unknown, f"FUZZ_MODES: unknown or empty modes {unknown}, expected some of {KNOWN_MODES}"
     if mode not in MODES:
         return
     ran = skipped = faults = 0
@@ -68,6 +71,7 @@ async def run_mode(dut, mode):
         faults += res.fault is not None
     dut._log.info(f"{mode}: {ran} programs in lockstep and cycle-exact ({faults} ended in a fault), "
                   f"{skipped} skipped (reference timeout)")
+    assert ran, f"{mode}: no programs ran ({skipped} skipped)"
 
 
 @cocotb.test()

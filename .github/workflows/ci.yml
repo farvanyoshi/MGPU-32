@@ -54,6 +54,8 @@ jobs:
   rtl:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      MGPU_REQUIRE_RTL: "1"
     steps:
       - uses: actions/checkout@v4
 

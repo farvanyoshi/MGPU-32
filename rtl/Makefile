@@ -19,10 +19,10 @@ SOURCES = $(wildcard $(PKG)) $(COMMON) $(wildcard $(UNITS)) $(wildcard $(CORE)) 
 .PHONY: lint files
 lint:
 	@for top in $(TOPS); do \
-	  if [ $$top = mgpu_pipe ] || ls units/$$top.sv core/$$top.sv top/$$top.sv 2>/dev/null | grep -q .; then \
-	    echo "lint $$top"; \
-	    $(VERILATOR) --lint-only -Wall --top-module $$top $(SOURCES) || exit 1; \
-	  fi; \
+	  ls common/$$top.sv units/$$top.sv core/$$top.sv top/$$top.sv 2>/dev/null | grep -q . \
+	    || { echo "lint: no source file for $$top" >&2; exit 1; }; \
+	  echo "lint $$top"; \
+	  $(VERILATOR) --lint-only -Wall --top-module $$top $(SOURCES) || exit 1; \
 	done
 
 files:

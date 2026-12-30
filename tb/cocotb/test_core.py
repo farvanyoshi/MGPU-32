@@ -293,8 +293,12 @@ async def memory_faults(dut):
         assert res.fault and res.fault[0] == code, res.fault
 
 
+suite_runs: dict[str, int] = {}                     # programs run per suite
+
+
 async def suite(dut, progs, label):
     diffs = []
+    ran = 0
     only = os.environ.get("MGPU_RTL_ONLY")          # run only programs whose name contains this
     for p in progs:
         if only and only not in p["name"]:
@@ -306,14 +310,22 @@ async def suite(dut, progs, label):
             ln = dict(words=[], entry=p["entry"], grid=p["grid"], block=p["block"], args=p["args"],
                       memory=p["image"], mem_size=p["mem"])
         dut._log.info(f"{label}: {p['name']}")
+        ran += 1
         launch = Launch(**{"entry": CODE, **ln})
         res = await Lockstep(dut, launch, W, T_MEM, T_SEG).run(
             max_cycles=int(os.environ.get("MGPU_RTL_MAX_CYCLES", "2000000")))
         want = timed_cycles(launch)
         if res.cycles != want:
             diffs.append((p["name"], res.cycles, want))
-    dut._log.info(f"{label}: {len(progs)} programs in lockstep; cycle count differs from the "
+    dut._log.info(f"{label}: {ran} of {len(progs)} programs in lockstep; cycle count differs from the "
                   f"timing model on {len(diffs)}: {diffs}")
+    suite_runs[label] = ran
+    if not only:
+        assert ran, f"{label}: no programs ran"
+    elif not ran:
+        # the filter may target the other suite; fail only if no suite so far matched it
+        dut._log.warning(f"{label}: MGPU_RTL_ONLY={only!r} matched no program")
+        assert label != "kernels" or any(suite_runs.values()), f"MGPU_RTL_ONLY={only!r} matched no program"
     assert not diffs, f"cycle counts differ from the timing model: {diffs}"
 
 
