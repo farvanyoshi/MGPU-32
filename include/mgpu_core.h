@@ -18,7 +18,8 @@ extern "C" {
 /* Return codes */
 #define MGPU_OK               0
 #define MGPU_ERR_TIMEOUT      1   /* kernel exceeded max_steps */
-#define MGPU_ERR_NOT_RUNNABLE 2   /* driven-mode step of a warp that cannot run */
+#define MGPU_ERR_NOT_RUNNABLE 2   /* driven-mode step of a warp that cannot run, or an invalid
+                                     timing configuration (mgpu_launch_timed) */
 #define MGPU_ERR_RANGE        3   /* host memory access outside global memory */
 #define MGPU_ERR_NULL         4   /* null pointer argument */
 

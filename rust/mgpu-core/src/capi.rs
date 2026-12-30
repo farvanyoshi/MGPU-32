@@ -331,7 +331,7 @@ pub struct MgpuTimingReport {
     pub shared_conflict_cycles: u64,
 }
 
-/// Fill `cfg` with the default timing parameters (docs/uarch/README.md).
+/// Fill `cfg` with the default timing parameters (docs/uarch/README.md section 2).
 ///
 /// # Safety
 /// `cfg` must be null or point to a writable `MgpuTimingConfig`.
