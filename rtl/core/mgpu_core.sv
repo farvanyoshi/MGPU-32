@@ -45,7 +45,8 @@ module mgpu_core
     // faults across cores (top.md 6)
     input  logic                    halt_in,      // issue nothing this cycle (another core faulted)
     input  logic                    fault_go,     // every core has drained: the fault may be reported
-    output logic                    fault_issue,  // a faulting instruction issues this cycle
+    output logic                    fault_want,   // a faulting instruction issues unless halt_in
+                                                  // (independent of halt_in: no path back)
     output logic                    fault_det,    // a fault is detected this cycle (at issue, or by the LSU)
     output logic [31:0]             fault_clk,    // its instruction's issue clock (CLOCK)
     output logic                    busy_ops,     // instructions in flight (other than a fault)
@@ -146,7 +147,7 @@ module mgpu_core
   end
   logic [W-1:0]    ready, issuable;
   logic [W-1:0][2:0] wunit;
-  logic            g_any;
+  logic            g_any, g_any_nh;    // g_any_nh: ignoring halt_in
   int              g;
   logic [WB-1:0]   rr;
 
@@ -164,21 +165,22 @@ module mgpu_core
   always_comb begin
     for (int w = 0; w < W; w++) begin
       wunit[w] = unit_slot(ibuf_ctrl[w].unit, ibuf_ff[w] || ibuf_ctrl[w].illegal);
-      ready[w] = active && !halt && !halt_in && !lsu_fault && live[w] && !exited[w] && !in_flight[w] && ibuf_valid[w]
+      ready[w] = active && !halt && !lsu_fault && live[w] && !exited[w] && !in_flight[w] && ibuf_valid[w]
                  && !(wait_bar[w] && !release_now) && !(wait_fence[w] && stores_out[w] != 6'd0);
       issuable[w] = ready[w] && rem_eff[wunit[w]] <= 8'd2;
     end
-    g_any = 1'b0;
+    g_any_nh = 1'b0;
     g = 0;
     for (int k = 0; k < W; k++) begin
       int i;
       i = (int'(rr) + k) % W;
-      if (!g_any && issuable[i]) begin
-        g_any = 1'b1;
+      if (!g_any_nh && issuable[i]) begin
+        g_any_nh = 1'b1;
         g = i;
       end
     end
   end
+  assign g_any = g_any_nh && !halt_in;   // the hold blocks every warp alike
 
   // ------------------------------------------------------------------ operand read (issue)
   ctrl_t           c0;
@@ -379,7 +381,9 @@ module mgpu_core
   assign others = fq.valid ? in_flight & ~(W'(1) << fq_warp) : in_flight;
   assign busy_ops = |others;
   assign fq_emit = fq.valid && !busy_ops && fault_go;
+  logic fault_issue;                    // a faulting instruction issues this cycle
   assign fault_issue = g_any && f0;
+  assign fault_want = g_any_nh && f0;
   assign fault_det = fault_issue || lsu_fault;
   assign fault_clk = lsu_fault ? lsu_fpkt.clock : bclk;
 

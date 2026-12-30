@@ -55,11 +55,7 @@ module mgpu_top
   logic [5:0][31:0] end_status;
   mgpu_host_regs #(.W(W), .MEM_SIZE(MEM_SIZE)) u_regs (.*);
 
-  logic [C-1:0]       start, new_launch, idle, block_done, busy_ops, mem_quiet;
-  // halt[c] depends on fault_issue of lower cores only; split per bit so that the simulator
-  // sees there is no loop
-  logic [C-1:0]       halt /* verilator split_var */;
-  logic [C-1:0]       fault_issue /* verilator split_var */;
+  logic [C-1:0]       start, new_launch, idle, block_done, busy_ops, mem_quiet, halt, fault_want;
   logic [C-1:0]       fault_valid, fault_det, fault_go;
   logic [C-1:0][31:0] fault_clk;
   logic [C-1:0][31:0] block_id, fault_pc, fault_info;
@@ -93,7 +89,7 @@ module mgpu_top
         .start(start[c]), .kill, .new_launch(new_launch[c]), .entry, .block_id(block_id[c]),
         .block_dim, .grid_dim, .num_warps, .args, .mem_last(MEM_LAST[31:0]),
         .idle(idle[c]), .block_done(block_done[c]),
-        .halt_in(halt[c]), .fault_go(fault_go[c]), .fault_issue(fault_issue[c]),
+        .halt_in(halt[c]), .fault_go(fault_go[c]), .fault_want(fault_want[c]),
         .fault_det(fault_det[c]), .fault_clk(fault_clk[c]), .busy_ops(busy_ops[c]),
         .mem_quiet(mem_quiet[c]),
         .if_req_valid(if_req_valid[c]), .if_req_addr(if_req_addr[c]), .if_req_id(if_req_id[c]),

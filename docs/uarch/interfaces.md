@@ -70,17 +70,19 @@ Atomics never appear on this port: the atomic unit turns each one into a READ fo
 
 | Signal | Dir (core) | Width | Meaning |
 |---|---|---|---|
-| `start_valid` / `start_ready` | in / out | 1 / 1 | Start a block. `start_ready` = the core is idle |
-| `start_block_id` | in | 32 | `BLOCK_ID` |
-| `start_block_dim` | in | 11 | `BLOCK_DIM` (≤ 1024) |
-| `start_grid_dim` | in | 32 | `GRID_DIM` |
-| `start_entry` | in | 32 | `ENTRY` |
-| `start_args` | in | 8×32 | `ARG0`–`ARG7` |
-| `block_done` | out | 1 | One-cycle pulse: all warps of the block exited |
-| `fault_valid` | out | 1 | One-cycle pulse with the fault record below |
-| `fault_code`, `fault_pc`, `fault_block`, `fault_warp`, `fault_lane`, `fault_info` | out | 8, 32, 32, 5, 5, 32 | ISA §11 |
-| `abort` | in | 1 | Stop issuing; drain; return to idle |
-| `idle` | out | 1 | No warps live and no memory traffic outstanding |
+| `start` | in | 1 | Start a block; taken when the core is idle or in its `block_done` cycle |
+| `new_launch` | in | 1 | With `start`: first block of a launch (invalidate the I-cache, reset round-robin pointers) |
+| `entry`, `block_id`, `block_dim`, `grid_dim` | in | 32 each | Launch parameters of the block |
+| `num_warps` | in | 6 | `ceil(block_dim / 32)` |
+| `args` | in | 8×32 | `ARG0`–`ARG7` |
+| `mem_last` | in | 32 | `MEM_SIZE − 4` |
+| `idle`, `block_done` | out | 1 | No block; first cycle after the block completed |
+| `kill` | in | 1 | Abort the block at once (only after its memory traffic has settled) |
+| `halt_in`, `fault_go` | in | 1 | Issue nothing this cycle; the core may report its fault |
+| `fault_want`, `fault_det`, `fault_clk` | out | 1, 1, 32 | A fault would issue (ignoring `halt_in`); a fault was detected; its issue clock |
+| `busy_ops`, `mem_quiet` | out | 1 | Instructions in flight; no memory request outstanding |
+
+The fault itself is reported as a record on the core's retire port (top.md §6).
 
 ## 4. Core ↔ memory arbiter (per core, two ports)
 
@@ -109,6 +111,7 @@ tags and arbitration:
 | I-fetch | `if_req_{valid,addr,id}`, `if_resp_{valid,id,data}` | READ of one segment; `id` = the slot of the warp that missed; data is the whole segment (32 words) in the response cycle |
 | LSU request | `lsu_req` (`mreq_t`) | One segment per cycle: kind, `{warp, segment index}` tag, address, WRITE mask and data, ATOMIC lanes, offsets, operands and operation |
 | LSU responses | `rd_*`, `at_*`, `ack_*` | READ segment data, ATOMIC old values per lane, WRITE acknowledgements; each at most one per cycle |
+| Faults | `halt_in`, `fault_go`, `fault_want`, `fault_det`, `fault_clk`, `busy_ops`, `mem_quiet` | Coordination between cores (top.md §6) |
 | Retire | `ret_valid`, `ret` (`retire_t` × NRET) | One record per completed instruction (`mgpu_record` fields plus the issue clock); a fault is a record with event 3 |
 
 A response is delivered in its completion cycle as defined in core.md §11.4 (a READ at
@@ -116,24 +119,48 @@ A response is delivered in its completion cycle as defined in core.md §11.4 (a 
 
 ## 5. Core-internal pipeline interfaces
 
-Every stage register carries:
-- the warp slot `wid` (`WID` bits)
-- the PC
-- the instruction word and the decoded control bundle (`mgpu_isa_pkg::ctrl_t`)
-- EXEC, sampled at operand read
+The types are in `rtl/pkg/mgpu_core_pkg.sv`. `WB = log2(W)`.
 
-| Boundary | Payload beyond the common fields |
+**Instruction buffers (`mgpu_fetch` ↔ core), per warp slot:** the core drives `req`, `req_pc` and
+`consume`; fetch returns `grant`, `ibuf_valid`, `ibuf_word`, `ibuf_ctrl` (`ctrl_t`, already
+decoded) and `ibuf_ff` (fetch fault).
+
+**Issue packet (`ipkt_t`).** Formed in the issue cycle *t*, it passes through two stage registers and
+enters its unit at *t* + 2:
+
+| Field | Meaning |
 |---|---|
-| scheduler → fetch | (none) |
-| fetch → decode | Instruction word, or a fetch fault (`code 3`, `info = pc`) |
-| decode → operand read | `ctrl_t`, or an illegal-instruction fault (`code 1`, `info = word`) |
-| operand read → unit | Scalar operands A, B, C (32 bits each); for vector units, per pass *p*, the lane slices `va`, `vb`, `vc` (`L`×32 each, sb-broadcast applied) |
-| unit → writeback | Scalar result + `swe`, or vector result slice + pass index + lane-write mask (EXEC slice) + `vwe`; branch outcome (`taken`, `target`) |
-| writeback → warp table | `wid`, next PC, `exit`, `bar_arrive`, `wait_mem`, `fault` |
+| `valid`, `warp`, `pc`, `word` | Identity of the instruction |
+| `clock` | CLOCK at issue |
+| `ctrl` | Decoded `ctrl_t` |
+| `exec` | EXEC, sampled at issue |
+| `sa`, `sb`, `sc`, `sd` | S[ra], scalar B (S[rb] or immediate), S[rc], S[rd] |
+| `bcast` | Operand B is `sb` in every lane |
+| `gsr`, `gsr_lin`, `gsr_base` | V_GETSR: lane *i* of `va` = `gsr_base` + (`gsr_lin` ? *i* : 0) |
 
-Vector register file ports, per copy:
-- one read port of `L`×32 bits, addressed by `{wid, reg, pass}`
-- one write port of `L`×32 bits with an `L`-bit lane mask
+The stage registers also carry the unit number and, for a fault found at issue, its code, lane and
+info.
 
-There are three copies, written in parallel, so an instruction can read three source registers in the
-same cycle. The scalar register file has three read ports and one write port, indexed `{wid, reg}`.
+**Vector operands.** The core drives each bank's read port (below) and hands each unit the slices
+`sl_a`, `sl_b`, `sl_c`, `sl_d` (`L`×32 bits: va, vb, vc and the old vd) from the bank of the warp it
+is serving, one pass per cycle from *t* + 2.
+
+**Unit outputs:**
+
+| Output | From | Contents |
+|---|---|---|
+| Retire record (`retire_t`) | Every unit | One per completed instruction, including any scalar write (`sw_*`), which the core applies to the scalar register file |
+| Vector write (`vwr_t`) | VALU, FPU, SFU, LSU | `valid`, `warp`, `rd`, 32-bit lane mask, 32×32 data |
+| `br_valid`, `br_pc`, `fence` | SALU | Branch redirect; FENCE completed |
+| `occ_valid`, `occ_n`, `fault`, `fault_code`, `fault_lane`, `fault_info`, `fault_pkt` | LSU | Occupancy report and address faults (core.md §8.1) |
+| `req` (`mreq_t`) | LSU | Segment request (§4.1) |
+
+**Vector register file (`mgpu_vrf`):**
+- Read, per warp bank: `re`, `rpass` (the pass), `rreg` (four register numbers, one per copy) and
+  `rdata` (four slices of `L`×32 bits), valid the next cycle.
+- Write, six ports: `we`, `wwarp`, `wreg`, a 32-bit lane mask `wmask` and 32×32 bits `wdata`. A write
+  goes to all four copies.
+- `init` clears the valid bits at block start.
+
+**Scalar register file (`mgpu_srf`):** five read ports and three write ports, each indexed
+`{warp, reg}`, plus `init` with the arguments and launch EXEC values.

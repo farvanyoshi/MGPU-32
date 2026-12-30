@@ -34,7 +34,7 @@ def bits(vals):
 async def reset(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     dut.rst_n.value = 0
-    for s in ("launch", "idle", "block_done", "fault_issue", "fault_det", "busy_ops", "fault_valid"):
+    for s in ("launch", "idle", "block_done", "fault_want", "fault_det", "busy_ops", "fault_valid"):
         getattr(dut, s).value = 0
     dut.mem_quiet.value = (1 << C) - 1
     dut.idle.value = (1 << C) - 1
@@ -59,9 +59,10 @@ async def launch(dut, rng, entry, grid, block, fault_prob):
         bdone = [k.done_pulse for k in cores]
         # faulting instructions issue unless held: a fault at issue holds the higher cores
         # in its cycle; an LSU fault is detected 5 cycles after its issue
-        issuing = [k.fault_at == 0 and not fault_seen for k in cores]
-        first = next((i for i in range(C) if issuing[i]), None)
-        issuing = [i == first for i in range(C)]
+        # fault_want ignores the hold, as in a core: the dispatcher derives halt from it
+        want = [k.fault_at == 0 and k.late_kind is False for k in cores]
+        held = [fault_seen or any(want[:i]) for i in range(C)]
+        issuing = [k.fault_at == 0 and not held[i] for i, k in enumerate(cores)]
         issue = [issuing[i] and cores[i].late_kind is False for i in range(C)]
         det = [issue[i] or (cores[i].late is not None and cores[i].late[0] == 0) for i in range(C)]
         clk = [cyc - cores[i].start if issue[i] else (cores[i].late[1] if det[i] else 0) for i in range(C)]
@@ -70,7 +71,7 @@ async def launch(dut, rng, entry, grid, block, fault_prob):
         go = [not any(busy) and fault_seen and best is not None and best[1] == i for i in range(C)]
         fvalid = [cores[i].fault_pending and go[i] for i in range(C)]
         dut.idle.value, dut.block_done.value = bits(idle), bits(bdone)
-        dut.fault_issue.value, dut.busy_ops.value = bits(issue), bits(busy)
+        dut.fault_want.value, dut.busy_ops.value = bits(want), bits(busy)
         dut.fault_det.value = bits(det)
         dut.fault_clk.value = sum((c & 0xFFFFFFFF) << (32 * i) for i, c in enumerate(clk))
         dut.mem_quiet.value, dut.fault_valid.value = bits(quiet), bits(fvalid)
@@ -103,7 +104,7 @@ async def launch(dut, rng, entry, grid, block, fault_prob):
                     exp_end = ([0] * 6, cyc - 1)
             if quiet_wait and all(quiet):
                 exp_end = (status, t_fault + 1)
-        exp_halt = [fault_seen or any(issue[:i]) for i in range(C)]
+        exp_halt = held
         # ---- compare
         assert [int(dut.start.value) >> i & 1 for i in range(C)] == [int(x) for x in exp_start], f"cycle {cyc}: start"
         for i in range(C):

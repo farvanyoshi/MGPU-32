@@ -8,7 +8,7 @@
 //            launch ends with CYCLES = the cycle in which the last block completed.
 //
 // Faults: a core reports a fault when it detects it (fault_det), with the issue clock of
-// the faulting instruction; most faults are detected at issue (fault_issue), LSU address
+// the faulting instruction; most faults are detected at issue (announced on fault_want), LSU address
 // faults P + 1 cycles later. In the cycle of a fault at issue every higher-numbered core is
 // held (halt), and from the cycle after any detection every core is. The reported fault is
 // the one that issued first (ties: the lower core), as in the timing model. Once every core
@@ -41,7 +41,7 @@ module mgpu_dispatcher #(
     output logic [C-1:0]          fault_go,
     input  logic [C-1:0]          idle,
     input  logic [C-1:0]          block_done,
-    input  logic [C-1:0]          fault_issue,
+    input  logic [C-1:0]          fault_want,
     input  logic [C-1:0]          fault_det,
     input  logic [C-1:0][31:0]    fault_clk,
     input  logic [C-1:0]          busy_ops,
@@ -114,17 +114,14 @@ module mgpu_dispatcher #(
     all_done = state == S_RUN && !fault_seen && blocks_done + n_done == grid_dim;
   end
 
-  // same-cycle priority of a fault at issue, then a hold on every core (one assign per core,
-  // so that halt[c] visibly depends on the lower cores only)
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic unused_last;
-  assign unused_last = fault_issue[C-1];   // the highest core holds nobody back
-  /* verilator lint_on UNUSEDSIGNAL */
-  for (genvar c = 0; c < C; c++) begin : g_halt
-    if (c == 0) begin : g_first
-      assign halt[c] = fault_seen;
-    end else begin : g_rest
-      assign halt[c] = fault_seen || |fault_issue[c-1:0];
+  // same-cycle priority of a fault at issue (lower cores hold higher ones), then a hold on
+  // every core. fault_want does not depend on halt, so this is one level of logic.
+  always_comb begin
+    logic below;
+    below = fault_seen;
+    for (int c = 0; c < C; c++) begin
+      halt[c] = below;
+      below = below || fault_want[c];
     end
   end
 
