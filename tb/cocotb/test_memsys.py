@@ -34,9 +34,17 @@ class Reference:
         self.mem = list(init)
         self.free = 0
         self.expect = defaultdict(list)           # cycle -> [(core, channel, fields)]
+        self.lsu = defaultdict(list)              # core -> (request cycle, accept cycle)
+
+    def room(self, now, core):
+        """lsu_room: at most 30 of the core's requests made before now and not yet accepted."""
+        self.lsu[core] = [(r, a) for r, a in self.lsu[core] if a >= now]
+        return sum(r < now for r, _ in self.lsu[core]) <= 64 - 34
 
     def request(self, r, core, port, q):
         a = max(r, self.free)
+        if port == "lsu":
+            self.lsu[core].append((r, a))
         base = q["addr"] // 4
         if port == "if":
             self.free = a + 8
@@ -102,10 +110,10 @@ async def random_traffic(dut):
         await RisingEdge(dut.clk)
     dut.rst_n.value = 1
     burst = [0] * C
-    # offered load: 60% of what memory can serve (an atomic holds it for T + 16 cycles)
-    service = 0.8 * 8 + 0.2 * (T + 16)
-    total = 0.6 / service
-    p_single, p_burst = total * 0.5 / C, total * 0.5 / (6.5 * C)
+    # the stand-in cores behave like real ones: an instruction is a run of up to 32 segment
+    # requests, one per cycle, started only while the arbiter says there is room. They issue
+    # far faster than memory serves, so the queues fill up.
+    full = defaultdict(int)                     # cycles in which a core had no room
     if_out = [[] for _ in range(C)]             # completion cycles of outstanding I-fetch reads
     counts = defaultdict(int)
     n_cycles = int(os.environ.get("CYCLES", "60000"))
@@ -116,21 +124,22 @@ async def random_traffic(dut):
         lsu_v, if_v = 0, 0
         lsu_words, if_addr, if_id = [0] * C, [0] * C, [0] * C
         reqs = []
-        # offered load below one request per 8 cycles overall (memory bandwidth), with bursts;
         # the last cycles are quiet so that everything drains before the final comparison
-        quiet = now >= n_cycles - 3000
+        quiet = now >= n_cycles - (2000 + 70 * C * (T + 16))
+        room = [ref.room(now, c) for c in range(C)]
         for c in range(C):
+            full[c] += not room[c]
             if quiet:
                 continue
-            if burst[c] == 0 and rng.random() < p_burst:
-                burst[c] = rng.randint(1, 12)
-            if burst[c] or rng.random() < p_single:
-                burst[c] = max(0, burst[c] - 1)
+            if burst[c] == 0 and room[c] and rng.random() < 0.05:
+                burst[c] = rng.choice([1, 2, rng.randint(3, 32), 32])
+            if burst[c]:
+                burst[c] -= 1
                 q = random_lsu(rng)
                 lsu_words[c] = pack_mreq(q)
                 reqs.append((c, "lsu", q))
             if_out[c] = [d for d in if_out[c] if d > now]
-            if len(if_out[c]) < 8 and rng.random() < 0.2 * total / C:   # at most one fill per warp slot
+            if len(if_out[c]) < 8 and rng.random() < 0.002:   # at most one fill per warp slot
                 if_v |= 1 << c
                 if_addr[c], if_id[c] = rng.randrange(SEGS) * 128, rng.randrange(8)
                 reqs.append((c, "if", dict(addr=if_addr[c], id=if_id[c])))
@@ -143,6 +152,7 @@ async def random_traffic(dut):
             if port == "if":
                 if_out[c].append(max(d for d, es in ref.expect.items() if any(e[0] == c and e[1] == "if" for e in es)))
         await Timer(1, unit="ns")
+        assert [int(dut.lsu_room.value) >> c & 1 for c in range(C)] == room, f"cycle {now}: lsu_room"
         # ---- core-side responses this cycle
         got = []
         for c in range(C):
@@ -173,4 +183,6 @@ async def random_traffic(dut):
         await RisingEdge(dut.clk)
     assert [memory.word(4 * i) for i in range(SEGS * 32)] == ref.mem, "final memory differs"
     assert all(counts[k] > 50 for k in ("if", "rd", "ack", "at")), dict(counts)
-    dut._log.info(f"C={C} T_mem={T}: responses matched {dict(counts)}; final memory matches")
+    assert all(full[c] > 100 for c in range(C)), f"the queues never filled: {dict(full)}"
+    dut._log.info(f"C={C} T_mem={T}: responses matched {dict(counts)}; final memory matches; "
+                  f"cycles without room {dict(full)}")

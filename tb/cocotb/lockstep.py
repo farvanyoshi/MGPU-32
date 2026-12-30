@@ -220,6 +220,7 @@ class Lockstep:
         dut.rd_valid.value = 0
         dut.at_valid.value = 0
         dut.ack_valid.value = 0
+        dut.lsu_room.value = 1
         if reset:
             dut.rst_n.value = 0
             for _ in range(2):
@@ -260,6 +261,7 @@ class Lockstep:
                 dut.new_launch.value = int(next_block == 0)
                 dut.block_id.value = next_block
                 next_block += 1
+            dut.lsu_room.value = int(self.mem.lsu_room(now))
             resp = self.mem.ifetch_response(now)
             dut.if_resp_valid.value = int(resp is not None)
             if resp:

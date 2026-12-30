@@ -7,8 +7,7 @@ module mgpu_gpu #(
     parameter int          W        = 8,
     parameter int          L        = 8,
     parameter int          S        = 2,
-    parameter logic [32:0] MEM_SIZE = 33'h1_0000_0000,
-    parameter int          QL       = 64
+    parameter logic [32:0] MEM_SIZE = 33'h1_0000_0000
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -53,7 +52,7 @@ module mgpu_gpu #(
   logic [31:0] csr_wdata, csr_rdata;
   mgpu_axil_csr u_axil (.*);
   /* verilator lint_off PINCONNECTEMPTY */
-  mgpu_top #(.C(C), .W(W), .L(L), .S(S), .MEM_SIZE(MEM_SIZE), .QL(QL)) u_top (
+  mgpu_top #(.C(C), .W(W), .L(L), .S(S), .MEM_SIZE(MEM_SIZE)) u_top (
       .clk, .rst_n, .csr_valid, .csr_ready, .csr_write, .csr_addr, .csr_wdata, .csr_rvalid,
       .csr_rdata, .irq_done, .mreq_valid, .mreq_ready, .mreq_op, .mreq_addr, .mreq_tag,
       .mreq_mask, .mwd_valid, .mwd_data, .mwd_last, .mrd_valid, .mrd_tag, .mrd_data, .mrd_last,

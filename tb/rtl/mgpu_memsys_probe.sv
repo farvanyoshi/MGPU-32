@@ -24,6 +24,7 @@ module mgpu_memsys_probe
     output logic [C-1:0][31:0][31:0]   at_old,
     output logic [C-1:0]               ack_valid,
     output logic [C-1:0][4:0]          ack_warp,
+    output logic [C-1:0]               lsu_room,
     output logic                       overflow,
     output logic                       mreq_valid,
     input  logic                       mreq_ready,

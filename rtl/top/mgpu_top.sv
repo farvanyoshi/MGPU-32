@@ -11,8 +11,7 @@ module mgpu_top
     parameter int          W        = 8,
     parameter int          L        = 8,
     parameter int          S        = 2,
-    parameter logic [32:0] MEM_SIZE = 33'h1_0000_0000,
-    parameter int          QL       = 64
+    parameter logic [32:0] MEM_SIZE = 33'h1_0000_0000
 ) (
     input  logic                         clk,
     input  logic                         rst_n,
@@ -82,6 +81,7 @@ module mgpu_top
   logic [C-1:0][4:0]        if_req_id, if_resp_id, rd_warp, rd_seg, at_warp, at_seg, ack_warp;
   logic [C-1:0][31:0][31:0] if_resp_data, rd_data, at_old;
   mreq_t [C-1:0]            lsu_req;
+  logic [C-1:0]             lsu_room;
 
   for (genvar c = 0; c < C; c++) begin : g_core
     mgpu_core #(.W(W), .L(L), .S(S)) u_core (
@@ -94,7 +94,7 @@ module mgpu_top
         .mem_quiet(mem_quiet[c]),
         .if_req_valid(if_req_valid[c]), .if_req_addr(if_req_addr[c]), .if_req_id(if_req_id[c]),
         .if_resp_valid(if_resp_valid[c]), .if_resp_id(if_resp_id[c]), .if_resp_data(if_resp_data[c]),
-        .lsu_req(lsu_req[c]),
+        .lsu_req(lsu_req[c]), .lsu_room(lsu_room[c]),
         .rd_valid(rd_valid[c]), .rd_warp(rd_warp[c]), .rd_seg(rd_seg[c]), .rd_data(rd_data[c]),
         .at_valid(at_valid[c]), .at_warp(at_warp[c]), .at_seg(at_seg[c]), .at_old(at_old[c]),
         .ack_valid(ack_valid[c]), .ack_warp(ack_warp[c]),
@@ -106,7 +106,7 @@ module mgpu_top
   sreq_t             sreq;
   logic [15:0]       srd_tag, sat_tag, sack_tag;
   logic [31:0][31:0] srd_data, sat_old;
-  mgpu_mem_arbiter #(.C(C), .QL(QL), .QI(W)) u_arb (.*);
+  mgpu_mem_arbiter #(.C(C), .QI(W)) u_arb (.*);
   mgpu_atomic_unit u_atom (.*);
 
   /* verilator lint_off UNUSEDSIGNAL */

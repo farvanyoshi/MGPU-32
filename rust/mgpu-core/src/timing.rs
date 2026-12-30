@@ -13,6 +13,13 @@ use crate::trace::{EV_BAR, EV_EXIT, EV_FAULT};
 /// A cycle not known yet (a memory request not yet accepted).
 const PENDING: u64 = u64::MAX;
 
+/// Depth of each core's LSU request queue in the memory arbiter (`LSU_QUEUE` in
+/// mgpu_core_pkg.sv).
+const LSU_QUEUE: usize = 64;
+/// A global memory instruction issues only while at most this many of the core's requests
+/// are queued (core.md §11.2): its own 32, plus 2 the previous one has still to send.
+const LSU_ROOM: usize = LSU_QUEUE - 34;
+
 /// Execution units (core.md §7).
 pub const SALU: usize = 0;
 pub const VALU: usize = 1;
@@ -183,6 +190,8 @@ struct CoreT {
     unit_free: [u64; 5],
     rr_issue: usize,
     rr_fetch: usize,
+    /// (request cycle, accept cycle) of LSU requests memory may not have accepted yet.
+    lsu_queue: Vec<(u64, u64)>,
     /// (tag, valid_from) per line; tag u64::MAX = invalid.
     icache: Vec<(u64, u64)>,
     /// Cycle at which the resident block completes (all warps exited, stores acknowledged).
@@ -208,6 +217,14 @@ fn unit_of(op: Op) -> usize {
             }
         }
     }
+}
+
+fn is_shared(op: Op) -> bool {
+    use Op::*;
+    matches!(
+        op,
+        VLds | VSts | VAtomAddS | VAtomMinS | VAtomMaxS | VAtomXchgS | VAtomAndS | VAtomOrS
+    )
 }
 
 fn is_branch(op: Op) -> bool {
@@ -308,6 +325,7 @@ fn run_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, SimError>
             unit_free: [0; 5],
             rr_issue: 0,
             rr_fetch: 0,
+            lsu_queue: Vec::new(),
             icache: vec![(u64::MAX, 0); tc.icache_lines],
             done_at: None,
             idle_from: 1,
@@ -335,8 +353,12 @@ fn run_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, SimError>
         });
         due.sort_by_key(|q| (q.r, q.core, q.port));
         for q in &due {
+            let accepted = q.r.max(mem.free);
             let done = mem.serve(q);
             let core = &mut cores[q.core];
+            if q.port == 0 {
+                core.lsu_queue.push((q.r, accepted));
+            }
             match q.kind {
                 ReqKind::Fill { line, idx } => {
                     if core.icache[idx] == (line, PENDING) {
@@ -479,6 +501,17 @@ fn run_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, SimError>
                 if core.unit_free[unit] > now + 2 {
                     next_event = next_event.min(core.unit_free[unit] - 2);
                     continue;
+                }
+                // room in the arbiter's queue (§11.2): requests made before this cycle and
+                // not accepted before it
+                if unit == LSU && op.is_some_and(|o| !is_shared(o)) {
+                    core.lsu_queue.retain(|&(_, a)| a >= now);
+                    let queued = core.lsu_queue.iter().filter(|&&(r, _)| r < now);
+                    if queued.clone().count() > LSU_ROOM {
+                        let first = queued.map(|&(_, a)| a).min().unwrap_or(now);
+                        next_event = next_event.min(first + 1);
+                        continue;
+                    }
                 }
                 // Execute functionally at issue; CLOCK reads cycles since the block started.
                 let t = now;

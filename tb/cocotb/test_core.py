@@ -257,6 +257,26 @@ async def shared_memory(dut):
 
 
 @cocotb.test()
+async def queue_pressure(dut):
+    """Every warp touches 32 segments at once, again and again: the arbiter's queue fills and
+    global accesses wait for room (core.md 11.2)."""
+    await lockstep(dut, f"""
+        S_LI s1, {DATA}
+        V_GETSR v1, GTID
+        V_SHLI v2, v1, 7                ; one segment per thread
+        V_ADD v2, v2, s1
+        V_LW v3, 0(v2)
+        V_SW v1, 0(v2)
+        V_SW v1, 4(v2)
+        V_SW v1, 8(v2)
+        V_ATOM.ADD v4, v2, v1
+        S_LW s2, 0(s1)
+        V_LDS v5, 0(v0)                 ; shared accesses do not wait for the queue
+        V_LW v6, 4(v2)
+        EXIT""", block=256, args=[DATA], mem_size=1 << 20)
+
+
+@cocotb.test()
 async def atomics(dut):
     await lockstep(dut, f"""
         S_LI s1, {DATA}

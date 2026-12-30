@@ -17,6 +17,7 @@ C = int(os.environ.get("C", "1"))
 MEM = int(os.environ.get("MEM_SIZE", str(1 << 20)))
 SEEDS = int(os.environ.get("MGPU_RTL_FUZZ_SEEDS", "8"))
 CODE, DATA = 0x1000, 0x8000
+PRESSURE = 0x40000              # 2 * C blocks x 256 threads x 128 bytes
 
 
 async def run(dut, src_or_words, **kw):
@@ -125,3 +126,28 @@ loop:   V_LW v3, 0(v2)
         V_LW v6, 2(v2)                 ; misaligned: fault
 done:   EXIT""", grid=2 * C, block=128)
     assert res.status == hr.E_MISALIGNED
+
+
+@cocotb.test()
+async def memory_pressure(dut):
+    """Every warp of every core gathers, scatters and does atomics across 32 segments, so the
+    arbiter's queues fill; nothing may be dropped (the runner checks `overflow`)."""
+    res = await run(dut, f"""
+        S_LI s1, {PRESSURE}
+        V_GETSR v1, GTID
+        V_SHLI v2, v1, 7               ; one 128-byte segment per thread
+        V_ADD v2, v2, s1
+        S_ADDI s5, s0, 2
+top:    V_LW v3, 0(v2)
+        V_ADDI v3, v3, 1
+        V_SW v3, 0(v2)
+        V_SW v1, 4(v2)
+        V_SW v1, 8(v2)
+        V_ATOM.ADD v4, v2, v1
+        V_SHLI v7, v1, 2
+        V_STS v1, 0(v7)                ; shared accesses do not wait for the queue
+        V_LDS v5, 0(v7)
+        S_ADDI s5, s5, -1
+        S_BNZ s5, top
+        EXIT""", grid=2 * C, block=256)
+    assert res.status == hr.OK

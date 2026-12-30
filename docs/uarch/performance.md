@@ -27,7 +27,7 @@ From Python, use `Device(timing={"warps": 8, "lanes": 8, "mem_latency": 100})`; 
 | issue-slot utilization | Fraction of a resident core's cycles in which it issued |
 | SIMD utilization | Average fraction of the 32 lanes enabled in vector instructions (divergence) |
 | busy % | Cycles each unit was occupied, relative to resident-core cycles |
-| idle cycles | Why a core issued nothing in a cycle. `unit`: the next instruction's unit was busy. `mem`: warps waiting for loads. `ifetch`: instruction buffers empty. `bar`/`fence`: waiting at barriers or fences. `inflight`: every warp's instruction is still in the pipeline |
+| idle cycles | Why a core issued nothing in a cycle. `unit`: a warp was ready but its instruction could not issue (unit busy, or for a global memory access, no room in the memory queue). `mem`: warps waiting for loads. `ifetch`: instruction buffers empty. `bar`/`fence`: waiting at barriers or fences. `inflight`: every warp's instruction is still in the pipeline |
 
 ## 2. Measurements
 
@@ -76,14 +76,14 @@ From Python, use `Device(timing={"warps": 8, "lanes": 8, "mem_latency": 100})`; 
 
 | kernel | cycles | IPC | SIMD util. | busy % valu/fpu/sfu/lsu | idle cycles (>= 5%) |
 |---|---|---|---|---|---|
-| `saxpy` | 17,005 | 0.18 | 100% | 37 / 7 / 0 / 28 | mem 52%, unit 18%, ifetch 6% |
-| `reduce` | 70,036 | 0.46 | 39% | 37 / 12 / 0 / 50 | unit 32%, bar 6%, ifetch 6%, mem 6% |
-| `warp_reduce` | 59,085 | 0.17 | 92% | 47 / 0 / 0 / 4 | mem 52%, unit 23% |
-| `collatz` | 1,232,595 | 0.34 | 45% | 95 / 0 / 0 / 0 | unit 49%, ifetch 15% |
-| `histogram` | 16,505 | 0.23 | 100% | 44 / 0 / 0 / 64 | unit 32%, mem 26%, ifetch 10%, inflight 6% |
-| `sigmoid` | 20,269 | 0.28 | 100% | 42 / 18 / 48 / 15 | unit 30%, mem 18%, inflight 13%, ifetch 6% |
-| `matmul` | 150,949 | 0.52 | 100% | 72 / 22 / 0 / 63 | unit 30%, mem 12% |
-| `conv3x3` | 162,965 | 0.05 | 100% | 6 / 3 / 0 / 8 | mem 89% |
+| `saxpy` | 17,005 | 0.18 | 100% | 37 / 7 / 0 / 28 | mem 51%, unit 23% |
+| `reduce` | 70,036 | 0.46 | 39% | 37 / 12 / 0 / 50 | unit 41%, mem 5% |
+| `warp_reduce` | 59,085 | 0.17 | 92% | 47 / 0 / 0 / 4 | mem 51%, unit 31% |
+| `collatz` | 1,232,595 | 0.34 | 45% | 95 / 0 / 0 / 0 | unit 63% |
+| `histogram` | 16,505 | 0.23 | 100% | 44 / 0 / 0 / 64 | unit 50%, mem 23% |
+| `sigmoid` | 20,269 | 0.28 | 100% | 42 / 18 / 48 / 15 | unit 41%, mem 17%, inflight 7% |
+| `matmul` | 150,949 | 0.52 | 100% | 72 / 22 / 0 / 63 | unit 35%, mem 11% |
+| `conv3x3` | 162,965 | 0.05 | 100% | 6 / 3 / 0 / 8 | mem 89%, inflight 5% |
 
 ## 3. What the numbers say, and the resulting choices
 
@@ -112,7 +112,7 @@ From Python, use `Device(timing={"warps": 8, "lanes": 8, "mem_latency": 100})`; 
   be 32× more memory-bound.
 - **Global atomics are expensive.** The atomic unit reads the segment, then writes it back. Memory
   takes nothing else meanwhile (T_mem + 8 + T_seg cycles per atomic segment; top.md §5).
-  warp_reduce, which ends every warp with a global atomic, spends 52% of its cycles waiting for
+  warp_reduce, which ends every warp with a global atomic, spends 51% of its cycles waiting for
   memory and is the third most latency-sensitive kernel (3.3× from 50 to 400 cycles).
   - Reducing within the block in shared memory first, then using one atomic per block, is the
     efficient pattern on this design.
@@ -134,7 +134,7 @@ From Python, use `Device(timing={"warps": 8, "lanes": 8, "mem_latency": 100})`; 
   barrier unit simple, and kernels can avoid the problem by using blocks of ≥ 256 threads.
 
 **Where the remaining time goes at W = 8, L = 8.**
-- `unit` stalls (18–49%) mean a warp was ready but the VALU was still busy with the previous
+- `unit` stalls (23–63%) mostly mean a warp was ready but the VALU was still busy with the previous
   4-pass instruction. That is the expected price of a narrow datapath: the VALU is the most-used unit,
   72–95% busy in the compute-bound kernels (matmul, collatz).
 - `mem` stalls dominate the streaming kernels.

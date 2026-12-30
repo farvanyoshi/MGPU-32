@@ -74,6 +74,12 @@ package mgpu_core_pkg;
   // Record events.
   localparam logic [1:0] EV_NONE = 2'd0, EV_EXIT = 2'd1, EV_BAR = 2'd2, EV_FAULT = 2'd3;
 
+  // Depth of each core's LSU request queue in mgpu_mem_arbiter. A core issues a global memory
+  // instruction only while at most LSU_QUEUE - 34 of its requests are queued (core.md 11.2):
+  // up to 32 for the instruction, and 2 the previous one has still to send. timing.rs has the
+  // same numbers.
+  localparam int LSU_QUEUE = 64;
+
   // Retire channels, in the order the testbench consumes a cycle's records. The LSU has
   // four, so that no channel ever carries two records in a cycle: stores (LSU_S, at their
   // last request), shared accesses and empty global loads/atomics (LSU_A, after the unit's

@@ -76,7 +76,11 @@ Each core has two request ports: **I-fetch** (line reads) and **LSU** (segment r
 and atomics). Each port sends at most one request per cycle into its own queue. Whenever the memory
 side is free, the arbiter sends the queued request that comes first by request cycle, then core,
 then LSU before I-fetch, which is the order of the timing contract (core.md §11.4). A request that
-finds its queue empty and memory free goes through in the same cycle. Responses carry a tag
+finds its queue empty and memory free goes through in the same cycle.
+
+A queued request is never dropped or refused. Each core's LSU queue holds 64 requests, and `lsu_room`
+tells the core to issue another global memory instruction only while at most 30 are waiting (core.md
+§11.2); the I-fetch queue needs one entry per warp. Responses carry a tag
 `{core, port, warp, segment}` and are routed back.
 
 | Request type | Payload |

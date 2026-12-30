@@ -109,6 +109,7 @@ tags and arbitration:
 | Dispatch | `start`, `new_launch`, `entry`, `block_id`, `block_dim`, `grid_dim`, `num_warps`, `args`, `mem_last` | `start` is taken when the core is idle or in its `block_done` cycle; `new_launch` invalidates the I-cache |
 | Status | `idle`, `block_done`, `kill` | `block_done` is high in the first cycle after the block completes (all warps exited, stores acknowledged); `kill` aborts the block at once |
 | I-fetch | `if_req_{valid,addr,id}`, `if_resp_{valid,id,data}` | READ of one segment; `id` = the slot of the warp that missed; data is the whole segment (32 words) in the response cycle |
+| LSU room | `lsu_room` (in) | The arbiter's LSU queue has space: a global memory instruction may issue (core.md §11.2) |
 | LSU request | `lsu_req` (`mreq_t`) | One segment per cycle: kind, `{warp, segment index}` tag, address, WRITE mask and data, ATOMIC lanes, offsets, operands and operation |
 | LSU responses | `rd_*`, `at_*`, `ack_*` | READ segment data, ATOMIC old values per lane, WRITE acknowledgements; each at most one per cycle |
 | Faults | `halt_in`, `fault_go`, `fault_want`, `fault_det`, `fault_clk`, `busy_ops`, `mem_quiet` | Coordination between cores (top.md §6) |

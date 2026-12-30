@@ -4,6 +4,15 @@ Each release is a *breakpoint*: an annotated git tag where the work was complete
 
 ## Unreleased
 
+- **Fixed: the GPU lost memory requests** when warps gathered or scattered across many segments,
+  because nothing kept a core from overflowing the arbiter's queue. A global memory instruction now
+  issues only when the queue has room ([`core.md`](docs/uarch/core.md) §11.2), in the RTL and in the
+  timing model.
+- Fixed: memory request ordering at the 32-bit cycle counter's wrap, and a 6-bit store counter that
+  could wrap.
+- Fixed: a timed launch left `MAX_BLOCK_DIM` and, after an error, `CLOCK` changed; idle cycles were
+  attributed inconsistently.
+- Lint passes on Verilator 5.054, and tests can no longer pass without running anything.
 - RTL: the sources now pass through sv2v and Yosys (`tools/synth.py`). Resource numbers are not
   recorded yet.
 - Added this changelog and [`CONTRIBUTING.md`](CONTRIBUTING.md).

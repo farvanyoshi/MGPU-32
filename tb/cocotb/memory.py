@@ -10,6 +10,7 @@ cycle, LSU requests are accepted before the I-fetch request.
 from mgpu.model.execute import atom_op
 
 ATOM_OPS = ["add", "min", "max", "xchg", "and", "or"]
+LSU_QUEUE = 64                  # mgpu_core_pkg.sv
 
 
 class Memory:
@@ -22,6 +23,7 @@ class Memory:
         self.read_resp = {}                    # cycle -> (warp, seg, segment data)
         self.atomic_resp = {}                  # cycle -> (warp, seg, old value per lane)
         self.acks = {}                         # cycle -> warp
+        self.lsu_queued = []                   # (request cycle, accept cycle) of LSU requests
         self.reads = self.writes = self.atomics = 0
 
     # ---- host access
@@ -39,6 +41,12 @@ class Memory:
         self.free = a + slots * self.t_seg
         return a
 
+    def lsu_room(self, now: int) -> bool:
+        """The arbiter's room flag in cycle `now` (core.md 11.2): at most LSU_QUEUE - 34 LSU
+        requests made before this cycle and not accepted before it."""
+        self.lsu_queued = [(r, a) for r, a in self.lsu_queued if a >= now]
+        return sum(r < now for r, _ in self.lsu_queued) <= LSU_QUEUE - 34
+
     def word(self, addr: int) -> int:
         return int.from_bytes(self.data[addr:addr + 4], "little")
 
@@ -46,6 +54,7 @@ class Memory:
         """A segment request from the LSU port (fields of mreq_t). Its effect on memory
         happens at acceptance; requests are accepted in arrival order."""
         base = r["addr"]
+        self.lsu_queued.append((now, max(now, self.free)))
         if r["kind"] == 0:                                  # READ
             self.reads += 1
             done = self.accept(now) + self.t_mem + 8

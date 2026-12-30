@@ -60,6 +60,7 @@ module mgpu_core
     input  logic [31:0][31:0]       if_resp_data,
     // LSU memory port (segment requests; READ data, ATOMIC old values and WRITE acks)
     output mreq_t                   lsu_req,
+    input  logic                    lsu_room,     // the arbiter's LSU queue has space (11.2)
     input  logic                    rd_valid,
     input  logic [4:0]              rd_warp,
     input  logic [4:0]              rd_seg,
@@ -88,7 +89,9 @@ module mgpu_core
   // ------------------------------------------------------------------ warp table
   logic [W-1:0]       live, exited, in_flight, fetch_pend;
   logic [W-1:0][31:0] pc;
-  logic [W-1:0][5:0]  stores_out;      // global store segments not yet acknowledged
+  // global store segments not yet acknowledged; bounded by the queue depth plus those memory
+  // has accepted (about T_mem / 8), so 16 bits hold any realistic latency
+  logic [W-1:0][15:0] stores_out;
   logic [W-1:0]       wait_bar;        // BAR completed, waiting for release
   logic [W-1:0]       wait_fence;      // FENCE completed, waiting for its stores
 
@@ -104,7 +107,7 @@ module mgpu_core
     logic all_arrived;
     all_arrived = 1'b1;
     for (int w = 0; w < W; w++)
-      if (live[w] && !exited[w] && !(wait_bar[w] && stores_out[w] == 6'd0)) all_arrived = 1'b0;
+      if (live[w] && !exited[w] && !(wait_bar[w] && stores_out[w] == 16'd0)) all_arrived = 1'b0;
     release_now = bar_active && |wait_bar && all_arrived;
   end
 
@@ -166,8 +169,9 @@ module mgpu_core
     for (int w = 0; w < W; w++) begin
       wunit[w] = unit_slot(ibuf_ctrl[w].unit, ibuf_ff[w] || ibuf_ctrl[w].illegal);
       ready[w] = active && !halt && !lsu_fault && live[w] && !exited[w] && !in_flight[w] && ibuf_valid[w]
-                 && !(wait_bar[w] && !release_now) && !(wait_fence[w] && stores_out[w] != 6'd0);
-      issuable[w] = ready[w] && rem_eff[wunit[w]] <= 8'd2;
+                 && !(wait_bar[w] && !release_now) && !(wait_fence[w] && stores_out[w] != 16'd0);
+      issuable[w] = ready[w] && rem_eff[wunit[w]] <= 8'd2
+                    && (lsu_room || wunit[w] != 3'(U_LSU) || ibuf_ctrl[w].mem_shared);
     end
     g_any_nh = 1'b0;
     g = 0;
@@ -473,14 +477,14 @@ module mgpu_core
   logic no_stores;
   always_comb begin
     no_stores = 1'b1;
-    for (int w = 0; w < W; w++) if (stores_out[w] != 6'd0) no_stores = 1'b0;
+    for (int w = 0; w < W; w++) if (stores_out[w] != 16'd0) no_stores = 1'b0;
   end
   assign block_done = active && all_exited && no_stores;
   assign idle = !active;
   logic fills_pending;
   always_comb begin
     mem_quiet = !fills_pending && !if_req_valid && !busy_ops;
-    for (int w = 0; w < W; w++) if (stores_out[w] != 6'd0) mem_quiet = 1'b0;
+    for (int w = 0; w < W; w++) if (stores_out[w] != 16'd0) mem_quiet = 1'b0;
   end
 
   always_comb begin
@@ -563,7 +567,7 @@ module mgpu_core
           if (ret[i].event_ == EV_BAR) wait_bar[WB'(ret[i].warp)] <= 1'b1;
         end
       end
-      for (int w = 0; w < W; w++) if (wait_fence[w] && stores_out[w] == 6'd0) wait_fence[w] <= 1'b0;
+      for (int w = 0; w < W; w++) if (wait_fence[w] && stores_out[w] == 16'd0) wait_fence[w] <= 1'b0;
       if (salu_fence) wait_fence[WB'(r_salu.warp)] <= 1'b1;
       if (release_now) begin
         wait_bar <= '0;
@@ -572,8 +576,8 @@ module mgpu_core
       // outstanding global stores
       for (int w = 0; w < W; w++) begin
         stores_out[w] <= stores_out[w]
-            + 6'(lsu_req.valid && lsu_req.kind == MK_WRITE && lsu_req.warp == 5'(w))
-            - 6'(ack_valid && ack_warp == 5'(w));
+            + 16'(lsu_req.valid && lsu_req.kind == MK_WRITE && lsu_req.warp == 5'(w))
+            - 16'(ack_valid && ack_warp == 5'(w));
       end
       if (fq_emit) begin                 // the faulting warp is finished too
         active <= 1'b0;

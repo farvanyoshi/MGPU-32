@@ -138,14 +138,14 @@ I-cache fill. The cycle comparison found two timing-model bugs this way, both fi
 
 ## 6. The GPU (`rtl/top`)
 
-`mgpu_top` (parameters `C`, `W`, `L`, `S`, `MEM_SIZE`, `QL`) implements
+`mgpu_top` (parameters `C`, `W`, `L`, `S`, `MEM_SIZE`) implements
 [`top.md`](../uarch/top.md); `mgpu_gpu` puts it behind the AXI4-Lite host port for integration.
 
 | Module | Does |
 |---|---|
 | `mgpu_host_regs` | ISA §13.1 register map on the CSR port; launch parameters writable only while idle; GO, STATUS/ERR_*, CYCLES, `irq_done` |
 | `mgpu_dispatcher` | Launch validation in cycle 0; every idle core gets the next block in the same cycle; end of launch; fault selection (earliest issue, then lowest core), hold, drain and kill |
-| `mgpu_mem_arbiter` | Per-port request queues stamped with the request cycle; requests leave in (request cycle, core, LSU before I-fetch) order, the order of core.md §11.4, with no added latency; responses routed by a 16-bit tag |
+| `mgpu_mem_arbiter` | Per-port request queues stamped with the request cycle; requests leave in (request cycle, core, LSU before I-fetch) order, the order of core.md §11.4, with no added latency; tells each core when its queue has room, so nothing is ever dropped; responses routed by a 16-bit tag |
 | `mgpu_atomic_unit` | Segment ↔ 128-bit beats; global atomics as read, lane-ordered update, write-back with the last read beat, blocking other traffic |
 | `mgpu_axil_csr` | AXI4-Lite slave in front of the CSR port |
 | `mgpu_top`, `mgpu_gpu` | The GPU; the integration and synthesis top |
@@ -202,7 +202,8 @@ lockstep and cycle-exact against the timing model with the same number of cores:
 (STATUS 5, 2, GRID_DIM = 0), all 135 directed programs, all 30 kernel launches, fuzz programs (eq mode
 across blocks and cores, diff and raw on one block), and multi-core focus programs (every block
 faulting at once, all cores' atomics on one word, a fault while other cores stream loads, stores and
-atomics).
+atomics), and memory pressure (every warp of every core gathering, scattering and doing atomics across
+32 segments, so the arbiter's queues fill).
 
 Unit tests for the top-level blocks:
 - `test_host_regs`: 20,000 cycles of random CSR traffic and launch ends against the engine's
@@ -210,7 +211,8 @@ Unit tests for the top-level blocks:
 - `test_dispatcher`: 300 launches per configuration with stand-in cores, including faults detected
   at issue and late.
 - `test_memsys`: arbiter + atomic unit between stand-in cores and a beat-level memory; every
-  response's cycle and data against the contract.
+  response's cycle and data against the contract, and `lsu_room` on every cycle, with the queues full
+  for most of the run.
 - `test_axil`: 3,000 random AXI4-Lite transactions with back-pressure.
 - `test_vrf`: the RAM-based register file against a model (millions of lane reads).
 

@@ -64,7 +64,8 @@ A warp is **ready** if all of these hold:
 
 No warp is ready once the core has stopped issuing because of a fault (§5).
 
-Its instruction is **issuable** if the execution unit it needs will accept it at the start of
+Its instruction is **issuable** if, for a global memory instruction, the memory arbiter has room
+(§11.2), and if the execution unit it needs will accept it at the start of
 execute (§11.2).
 
 The scheduler grants the first issuable warp in round-robin order, starting from the slot after the
@@ -258,7 +259,7 @@ only CLOCK and the host `CYCLES` register.
 | `issue_<unit>` | Instructions issued to each unit |
 | `busy_<unit>` | Cycles each unit is occupied |
 | `lane_slots` | Sum of active lanes over vector instructions |
-| `stall_empty` | Cycles with no live warp able to issue, split by reason: `mem` (a warp waits for a load), `bar`, `fence`, `ifetch` (buffer empty), `unit` (ready warp, busy unit), `inflight` (all ready warps already have an instruction in flight) |
+| `stall_empty` | Cycles with no live warp able to issue, split by reason: `mem` (a warp waits for a load), `bar`, `fence`, `ifetch` (buffer empty), `unit` (ready warp, busy unit or full memory queue), `inflight` (all ready warps already have an instruction in flight) |
 | `mem_reads`, `mem_writes`, `mem_atomics` | Segment requests |
 | `icache_hits`, `icache_misses` | I-cache lookups |
 | `shared_conflict_cycles` | Extra cycles caused by bank conflicts (`d − 1` summed) |
@@ -282,6 +283,11 @@ When warp *w* issues instruction *I* to unit *U* at cycle *t*:
   enters *U* at *t* + 2.
 - *U* must be free at *t* + 2 (`free_at(U) ≤ t + 2`), and is then busy until
   `free_at(U) = t + 2 + occ(I)`.
+- A **global memory** instruction (S_LW, S_SW, V_LW, V_SW, global V_ATOM, whatever EXEC is) also
+  needs room in its core's memory queue: at most 30 of the core's segment requests may have been made
+  before cycle *t* and not be accepted before *t* (§11.4). The queue holds 64 (`LSU_QUEUE`), enough
+  for this instruction's 32 requests and the 2 that the previous LSU instruction may still have to
+  send. In the RTL the arbiter signals this as `lsu_room`.
 - The instruction completes (writes back) at `c = t + 2 + occ(I) + lat(I) − 1`.
 - The warp is ready again at `c + 1`, if its instruction buffer is valid by then.
 

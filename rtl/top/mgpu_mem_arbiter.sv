@@ -11,13 +11,14 @@
 // Responses come back at segment level from mgpu_atomic_unit and are routed by tag to the
 // core's I-fetch response, LSU READ data, ATOMIC old values or WRITE acknowledgement inputs.
 //
-// The queues must never overflow (the cores cannot be held back without changing the
-// timing contract); `overflow` is sticky and checked by the testbenches.
+// A request is never refused, so the queues must not overflow: a core issues a global memory
+// instruction only while lsu_room says its queue has space (core.md 11.2), and has at most one
+// I-cache fill per warp. `overflow` is sticky and checked by the testbenches.
 module mgpu_mem_arbiter
   import mgpu_core_pkg::*;
 #(
     parameter int C  = 4,
-    parameter int QL = 64,   // LSU queue depth per core
+    parameter int QL = LSU_QUEUE,  // LSU queue depth per core (>= 34, a power of two)
     parameter int QI = 8,    // I-fetch queue depth per core (one fill per warp slot at most)
     localparam int LB = $clog2(QL),
     localparam int IB = $clog2(QI)
@@ -25,6 +26,7 @@ module mgpu_mem_arbiter
     input  logic                       clk,
     input  logic                       rst_n,
     // core side
+    output logic [C-1:0]               lsu_room,   // a global memory instruction may issue
     input  logic [C-1:0]               if_req_valid,
     input  logic [C-1:0][31:0]         if_req_addr,
     input  logic [C-1:0][4:0]          if_req_id,
@@ -127,12 +129,16 @@ module mgpu_mem_arbiter
     g_any = 1'b0;
     g = 0;
     for (int k = 0; k < 2 * C; k++) begin
-      if (cv[k] && (!g_any || ce[k].r < ce[g].r)) begin
+      // by difference, so that the order survives the cycle counter wrapping
+      if (cv[k] && (!g_any || $signed(ce[k].r - ce[g].r) < 0)) begin
         g_any = 1'b1;
         g = k;
       end
     end
   end
+  // requests made before this cycle and not yet accepted
+  always_comb for (int c = 0; c < C; c++) lsu_room[c] = int'(lcnt[c]) <= QL - 34;
+
   assign sreq_valid = g_any;
   assign sreq = ce[g].q;
 
