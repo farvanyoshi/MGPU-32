@@ -263,6 +263,16 @@ fn launch_exec(block_dim: u32, wid: u32) -> u32 {
 /// Launch the kernel described by the host registers under the timing model. This is the
 /// timed equivalent of writing GO: the same launch validation, the same results.
 pub fn launch_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, SimError> {
+    // The model runs with the design's MAX_BLOCK_DIM and an external CLOCK; neither may
+    // outlive the launch, whichever way it ends.
+    let max_block_dim = gpu.cfg.max_block_dim;
+    let result = run_timed(gpu, tc);
+    gpu.cfg.max_block_dim = max_block_dim;
+    gpu.clock_override = None;
+    result
+}
+
+fn run_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, SimError> {
     if tc.lanes == 0 || 32 % tc.lanes != 0 || tc.sfu_lanes == 0 || 32 % tc.sfu_lanes != 0 {
         return Err(SimError::InvalidConfig(
             "lanes and sfu_lanes must divide 32".into(),
@@ -446,7 +456,6 @@ pub fn launch_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, Si
 
             // ---- issue: one instruction per cycle, round robin (§3, §11.2)
             let mut issued = false;
-            let mut unit_blocked = false;
             for k in 0..nw {
                 let i = (core.rr_issue + k) % nw;
                 let w = &core.warps[i];
@@ -468,7 +477,6 @@ pub fn launch_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, Si
                 let op = decode(word).map(|d| d.op);
                 let unit = op.map(unit_of).unwrap_or(SALU);
                 if core.unit_free[unit] > now + 2 {
-                    unit_blocked = true;
                     next_event = next_event.min(core.unit_free[unit] - 2);
                     continue;
                 }
@@ -486,7 +494,6 @@ pub fn launch_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, Si
                 if rec.event == EV_FAULT {
                     rep.cycles = t + 1;
                     gpu.reported_cycles = Some(rep.cycles);
-                    gpu.clock_override = None;
                     return Ok(rep);
                 }
                 let op = op.expect("non-faulting instruction decodes");
@@ -612,24 +619,7 @@ pub fn launch_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, Si
                 break;
             }
             if !issued {
-                let live: Vec<&WarpT> = core.warps.iter().filter(|w| !w.exited).collect();
-                let reason = if unit_blocked {
-                    0
-                } else if live
-                    .iter()
-                    .any(|w| w.ibuf_at.is_none_or(|b| b > now) && w.ready_at <= now && !w.wait_bar)
-                {
-                    1
-                } else if live.iter().any(|w| w.ready_at > now && w.waiting == 2) {
-                    2
-                } else if live.iter().any(|w| w.wait_bar) {
-                    3
-                } else if live.iter().any(|w| w.ready_at > now && w.waiting == 4) {
-                    4
-                } else {
-                    5
-                };
-                rep.stalls[reason] += 1;
+                rep.stalls[stall_reason(&core.warps, now)] += 1;
             }
             for w in core.warps.iter().filter(|w| !w.exited) {
                 if w.ready_at > now && w.ready_at != u64::MAX {
@@ -662,19 +652,9 @@ pub fn launch_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, Si
             for core in cores.iter() {
                 if core.block.is_some() && core.done_at.is_none() {
                     rep.core_active_cycles += skipped;
-                    let live: Vec<&WarpT> = core.warps.iter().filter(|w| !w.exited).collect();
-                    let reason = if live.iter().any(|w| w.ready_at > now && w.waiting == 2) {
-                        2
-                    } else if live.iter().any(|w| w.wait_bar) {
-                        3
-                    } else if live.iter().any(|w| w.ready_at > now && w.waiting == 4) {
-                        4
-                    } else if live.iter().any(|w| w.ibuf_at.is_none_or(|b| b > now)) {
-                        1
-                    } else {
-                        5
-                    };
-                    rep.stalls[reason] += skipped;
+                    // nothing changes until the next event, so every skipped cycle has
+                    // the reason of the first one
+                    rep.stalls[stall_reason(&core.warps, now + 1)] += skipped;
                 }
             }
         }
@@ -683,8 +663,27 @@ pub fn launch_timed(gpu: &mut Gpu, tc: &TimingConfig) -> Result<TimingReport, Si
     rep.cycles = end_cycle.max(1);
     rep.blocks = grid as u64;
     gpu.reported_cycles = Some(rep.cycles);
-    gpu.clock_override = None;
     Ok(rep)
+}
+
+/// Why a core with live warps issues nothing in cycle `c` (index into STALL_NAMES).
+fn stall_reason(warps: &[WarpT], c: u64) -> usize {
+    let live = || warps.iter().filter(|w| !w.exited);
+    let fetched = |w: &WarpT| w.ibuf_at.is_some_and(|b| b <= c);
+    // a warp that could issue but did not is waiting for its unit
+    if live().any(|w| !w.wait_bar && w.ready_at <= c && fetched(w)) {
+        0
+    } else if live().any(|w| !w.wait_bar && w.ready_at <= c) {
+        1
+    } else if live().any(|w| w.ready_at > c && w.waiting == 2) {
+        2
+    } else if live().any(|w| w.wait_bar) {
+        3
+    } else if live().any(|w| w.ready_at > c && w.waiting == 4) {
+        4
+    } else {
+        5
+    }
 }
 
 fn complete_is_mem(acc: &crate::gpu::Access) -> bool {
@@ -779,6 +778,37 @@ mod tests {
         let mut g = setup(&STORE_GTID, 1, 300, 0x8000); // > 32 * 8
         let rep = launch_timed(&mut g, &TimingConfig::default()).unwrap();
         assert_eq!((rep.cycles, g.reg_read(crate::gpu::REG_STATUS)), (1, 5));
+    }
+
+    #[test]
+    fn timed_launch_leaves_the_device_as_it_was() {
+        let mut g = setup(&STORE_GTID, 1, 32, 0x8000);
+        let tc = TimingConfig {
+            max_cycles: 50,
+            ..TimingConfig::default()
+        };
+        assert!(matches!(
+            launch_timed(&mut g, &tc),
+            Err(SimError::Timeout(50))
+        ));
+        assert_eq!(g.cfg.max_block_dim, 1024);
+        assert_eq!(g.clock_override, None);
+        let mut g = setup(&STORE_GTID, 1, 32, 0x8000);
+        launch_timed(&mut g, &TimingConfig::default()).unwrap();
+        assert_eq!(g.cfg.max_block_dim, 1024);
+    }
+
+    #[test]
+    fn stall_reasons_cover_every_cycle_without_an_issue() {
+        for (prog, block) in [
+            (&STORE_GTID[..], 64),
+            (&[S_ADDI_S1, S_ADDI_S1, EXIT][..], 256),
+        ] {
+            let mut g = setup(prog, 1, block, 0x8000);
+            let rep = launch_timed(&mut g, &TimingConfig::default()).unwrap();
+            let stalls: u64 = rep.stalls.iter().sum();
+            assert_eq!(stalls + rep.issued, rep.core_active_cycles, "{rep:?}");
+        }
     }
 
     #[test]
